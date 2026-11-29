@@ -15,7 +15,7 @@ export const indexCommand = buildCommand({
 			},
 			debug: {
 				kind: "boolean",
-				brief: "Show debug log entries in the terminal UI",
+				brief: "Show debug log entries in the console output",
 				optional: true,
 			},
 		},
