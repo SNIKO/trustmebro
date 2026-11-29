@@ -1,5 +1,11 @@
 # @nikosv/trustmebro
 
+## 1.5.1
+
+### Patch Changes
+
+- d5b1b1a: Fix YouTube startup on Windows by checking `yt-dlp --version` directly. Warn when enabled YouTube channels are skipped because `yt-dlp` is missing or cannot run.
+
 ## 1.5.0
 
 ### Minor Changes
