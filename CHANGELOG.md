@@ -1,5 +1,11 @@
 # @nikosv/trustmebro
 
+## 1.5.0
+
+### Minor Changes
+
+- fe77c83: Replace the interactive `trustmebro index` terminal UI with a local browser dashboard. Open the URL printed by the command to monitor per-publisher fetches, enrichment progress, and errors. Non-interactive runs remain console-only.
+
 ## 1.4.0
 
 ### Minor Changes
