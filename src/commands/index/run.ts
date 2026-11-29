@@ -59,6 +59,12 @@ async function runIndex(flags: IndexCommandFlags): Promise<void> {
 	const workspacePath = flags.workspacePath ?? ".";
 	const config = await loadConfig(path.join(workspacePath, "config.yaml"));
 	const sources = buildSources();
+	if (
+		!sources.some((source) => source.sourceId === "youtube") &&
+		config.domains.some((domain) => getEnabledPublishers("youtube", domain, config).length > 0)
+	) {
+		log.warn("Skipping YouTube: yt-dlp --version failed. Install yt-dlp and ensure it is on PATH.");
+	}
 	const domains = config.domains.map((domain) => buildDomainEntry(domain, workspacePath));
 	const publishers = buildPublisherRegistrations(sources, config);
 	const dashboard = await createDashboardRuntime(domains, publishers);
@@ -184,7 +190,7 @@ function buildPublisherRegistrations(sources: Source[], config: Config): Publish
 
 	for (const domain of config.domains) {
 		for (const source of sources) {
-			for (const publisher of getEnabledPublishers(source, domain, config)) {
+			for (const publisher of getEnabledPublishers(source.sourceId, domain, config)) {
 				publishers.push({ domain: domain.name, sourceId: source.sourceId, publisher });
 			}
 		}
@@ -209,7 +215,7 @@ function emitPublisherRows(publishers: PublisherRegistration[], progress: Progre
 }
 
 function addSourcePublishers(runMap: Map<SourceId, SourceRun>, source: Source, context: SourceContext): void {
-	const publisherIds = getEnabledPublishers(source, context.domainConfig, context.config);
+	const publisherIds = getEnabledPublishers(source.sourceId, context.domainConfig, context.config);
 	if (publisherIds.length === 0) return;
 
 	const publishers = publisherIds.map((publisherId) => ({ publisherId, context }));
@@ -218,10 +224,10 @@ function addSourcePublishers(runMap: Map<SourceId, SourceRun>, source: Source, c
 	else runMap.set(source.sourceId, { source, publishers });
 }
 
-function getEnabledPublishers(source: Source, domain: DomainConfig, config: Config): string[] {
-	if (config.sources[source.sourceId].enabled === false) return [];
+function getEnabledPublishers(sourceId: SourceId, domain: DomainConfig, config: Config): string[] {
+	if (config.sources[sourceId].enabled === false) return [];
 
-	const sourceConfig = domain.sources[source.sourceId];
+	const sourceConfig = domain.sources[sourceId];
 	if (!sourceConfig || sourceConfig.enabled === false) return [];
 	return sourceConfig.publishers;
 }

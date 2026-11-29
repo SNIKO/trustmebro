@@ -14,7 +14,7 @@ type FlatPlaylist = {
 
 export function hasYtDlp(): boolean {
 	try {
-		execFileSync("which", [YT_DLP], { stdio: "pipe" });
+		execFileSync(YT_DLP, ["--version"], { stdio: "ignore" });
 		return true;
 	} catch {
 		return false;
