@@ -191,6 +191,8 @@ trustmebro index
 trustmebro index --workspacePath /path/to/workspace
 ```
 
+In an interactive terminal, the command prints a local URL for the live index dashboard. The dashboard is read-only and binds exclusively to your machine's loopback interface (`127.0.0.1`); it is not accessible from other devices.
+
 ---
 
 ## How It Works

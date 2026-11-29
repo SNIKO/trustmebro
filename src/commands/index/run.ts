@@ -7,9 +7,15 @@ import { type Config, type DomainConfig, loadConfig, type SourceId } from "../..
 import { type ContentEngine, createContentEngine, type DomainEntry } from "../../content/index.js";
 import { buildSources } from "../../sources/index.js";
 import type { Source, SourceContext } from "../../sources/types.js";
-import type { ProgressReporter } from "../../ui/events.js";
-import { startIndexUi } from "../../ui/index-tui.js";
-import { createLogger, resetLogReporter, setLogReporter } from "../../utils/logger.js";
+import { createDashboardSession, type DashboardHost, startDashboardHost } from "../../ui/dashboard/index.js";
+import { noopProgressReporter, type ProgressReporter } from "../../ui/events.js";
+import {
+	createLogger,
+	formatLogRecord,
+	type LogReporter,
+	resetLogReporter,
+	setLogReporter,
+} from "../../utils/logger.js";
 
 const log = createLogger("index");
 
@@ -26,10 +32,11 @@ type TagSchema = Array<{
 }>;
 
 type ProviderFactory = (opts: Record<string, unknown>) => (model: string) => LanguageModel;
-
 type PublisherTask = { publisherId: string; context: SourceContext };
 type PublisherError = { sourceId: SourceId; publisherId: string; error: unknown };
 type SourceRun = { source: Source; publishers: PublisherTask[] };
+type PublisherRegistration = { domain: string; sourceId: SourceId; publisher: string };
+type DashboardRuntime = { progress: ProgressReporter; host?: DashboardHost };
 
 type RunContext = {
 	config: Config;
@@ -39,49 +46,77 @@ type RunContext = {
 };
 
 export async function index(flags: IndexCommandFlags): Promise<void> {
-	const ui = startIndexUi(flags.debug === true);
-	setLogReporter(ui.logReporter);
+	setLogReporter(createConsoleLogReporter(flags.debug === true));
 
 	try {
-		await runIndex(flags, ui.progress);
+		await runIndex(flags);
 	} finally {
-		try {
-			await ui.stop();
-		} finally {
-			resetLogReporter();
-		}
+		resetLogReporter();
 	}
 }
 
-async function runIndex(flags: IndexCommandFlags, progress: ProgressReporter): Promise<void> {
+async function runIndex(flags: IndexCommandFlags): Promise<void> {
 	const workspacePath = flags.workspacePath ?? ".";
 	const config = await loadConfig(path.join(workspacePath, "config.yaml"));
 	const sources = buildSources();
-	const model = await resolveModel(config);
-	const engine = await createEngine(sources, config, workspacePath, model, progress);
+	const domains = config.domains.map((domain) => buildDomainEntry(domain, workspacePath));
+	const publishers = buildPublisherRegistrations(sources, config);
+	const dashboard = await createDashboardRuntime(domains, publishers);
+	let engine: ContentEngine | undefined;
 
 	try {
+		emitPublisherRows(publishers, dashboard.progress);
+
+		const model = await resolveModel(config);
+		engine = createEngine(sources, config, workspacePath, model, dashboard.progress);
 		await engine.start();
 
-		const ctx: RunContext = { config, workspacePath, engine, model };
-		const sourceRuns = buildSourceRuns(sources, ctx);
-		emitPublisherRows(sourceRuns, progress);
-
+		const context: RunContext = { config, workspacePath, engine, model };
+		const sourceRuns = buildSourceRuns(sources, context);
 		if (sourceRuns.length === 0) {
 			log.warn("No sources configured.");
 			return;
 		}
 
 		log.info(`Running ${sourceRuns.length} source loop(s) across ${config.domains.length} domain(s).`);
-
 		await checkAuthentication(
 			sourceRuns.map(({ source }) => source),
 			workspacePath,
 		);
-
-		await Promise.all(sourceRuns.map((sourceRun) => runSourceLoop(sourceRun, config, progress)));
+		await Promise.all(sourceRuns.map((sourceRun) => runSourceLoop(sourceRun, config, dashboard.progress)));
 	} finally {
-		await engine.stop();
+		try {
+			if (engine) await engine.stop();
+		} finally {
+			await stopDashboardHost(dashboard.host);
+		}
+	}
+}
+
+async function createDashboardRuntime(
+	domains: DomainEntry[],
+	publishers: PublisherRegistration[],
+): Promise<DashboardRuntime> {
+	if (!isInteractiveTerminal()) return { progress: noopProgressReporter };
+
+	const session = createDashboardSession({ domains, publishers });
+	try {
+		await session.initialize();
+		const host = await startDashboardHost(session);
+		log.info(`Index dashboard: ${host.url}`);
+		return { progress: session.progress, host };
+	} catch (error) {
+		log.warn(`Dashboard unavailable; continuing with console output. ${formatError(error)}`);
+		return { progress: session.progress };
+	}
+}
+
+async function stopDashboardHost(host: DashboardHost | undefined): Promise<void> {
+	if (!host) return;
+	try {
+		await host.stop();
+	} catch (error) {
+		log.warn(`Could not stop dashboard host: ${formatError(error)}`);
 	}
 }
 
@@ -95,15 +130,15 @@ async function resolveModel(config: Config): Promise<LanguageModel> {
 	return entry[1](resolveEnvVars(options ?? {}))(model);
 }
 
-async function createEngine(
+function createEngine(
 	sources: Source[],
 	config: Config,
 	workspacePath: string,
 	model: LanguageModel,
 	progress: ProgressReporter,
-): Promise<ContentEngine> {
+): ContentEngine {
 	return createContentEngine({
-		domains: config.domains.map((d) => buildDomainEntry(d, workspacePath)),
+		domains: config.domains.map((domain) => buildDomainEntry(domain, workspacePath)),
 		model,
 		queueDir: path.resolve(workspacePath, ".trustmebro", "queue", "enrichment"),
 		workers: config.indexing.workers,
@@ -144,39 +179,37 @@ function buildCustomPrompts(sources: Source[], domains: DomainConfig[]): Record<
 	return prompts;
 }
 
-function buildSourceRuns(sources: Source[], ctx: RunContext): SourceRun[] {
+function buildPublisherRegistrations(sources: Source[], config: Config): PublisherRegistration[] {
+	const publishers: PublisherRegistration[] = [];
+
+	for (const domain of config.domains) {
+		for (const source of sources) {
+			for (const publisher of getEnabledPublishers(source, domain, config)) {
+				publishers.push({ domain: domain.name, sourceId: source.sourceId, publisher });
+			}
+		}
+	}
+
+	return publishers;
+}
+
+function buildSourceRuns(sources: Source[], context: RunContext): SourceRun[] {
 	const runMap = new Map<SourceId, SourceRun>();
 
-	for (const domain of ctx.config.domains) {
-		const context: SourceContext = { ...ctx, domainConfig: domain, domain: domain.name };
-		for (const source of sources) {
-			addSourcePublishers(runMap, source, context);
-		}
+	for (const domain of context.config.domains) {
+		const sourceContext: SourceContext = { ...context, domainConfig: domain, domain: domain.name };
+		for (const source of sources) addSourcePublishers(runMap, source, sourceContext);
 	}
 
 	return [...runMap.values()];
 }
 
-function emitPublisherRows(sourceRuns: SourceRun[], progress: ProgressReporter): void {
-	for (const { source, publishers } of sourceRuns) {
-		for (const { context } of publishers) {
-			progress.emit({
-				type: "publisher-register",
-				domain: context.domain,
-				sourceId: source.sourceId,
-			});
-		}
-	}
+function emitPublisherRows(publishers: PublisherRegistration[], progress: ProgressReporter): void {
+	for (const publisher of publishers) progress.emit({ type: "publisher-register", ...publisher });
 }
 
 function addSourcePublishers(runMap: Map<SourceId, SourceRun>, source: Source, context: SourceContext): void {
-	const globalSourceConfig = context.config.sources[source.sourceId];
-	if (globalSourceConfig.enabled === false) return;
-
-	const sourceConfig = context.domainConfig.sources[source.sourceId];
-	if (!sourceConfig || sourceConfig.enabled === false) return;
-
-	const publisherIds = sourceConfig.publishers;
+	const publisherIds = getEnabledPublishers(source, context.domainConfig, context.config);
 	if (publisherIds.length === 0) return;
 
 	const publishers = publisherIds.map((publisherId) => ({ publisherId, context }));
@@ -185,15 +218,23 @@ function addSourcePublishers(runMap: Map<SourceId, SourceRun>, source: Source, c
 	else runMap.set(source.sourceId, { source, publishers });
 }
 
+function getEnabledPublishers(source: Source, domain: DomainConfig, config: Config): string[] {
+	if (config.sources[source.sourceId].enabled === false) return [];
+
+	const sourceConfig = domain.sources[source.sourceId];
+	if (!sourceConfig || sourceConfig.enabled === false) return [];
+	return sourceConfig.publishers;
+}
+
 async function checkAuthentication(sources: Source[], workspacePath: string): Promise<void> {
 	for (const source of sources) {
-		if (source.authenticate) {
-			const isAuthenticated = await source.authenticate(workspacePath);
-			if (!isAuthenticated) {
-				throw new Error(
-					`Authentication failed for source '${source.sourceId}'. Please configure credentials and try again.`,
-				);
-			}
+		if (!source.authenticate) continue;
+
+		const isAuthenticated = await source.authenticate(workspacePath);
+		if (!isAuthenticated) {
+			throw new Error(
+				`Authentication failed for source '${source.sourceId}'. Please configure credentials and try again.`,
+			);
 		}
 	}
 }
@@ -213,6 +254,8 @@ async function runSourceLoop(sourceRun: SourceRun, config: Config, progress: Pro
 			logger.info(`${source.sourceId} fetch cycle completed.`);
 		}
 
+		const nextFetchAt = new Date(Date.now() + intervalMs);
+		emitPublisherWait(source.sourceId, publishers, nextFetchAt, progress);
 		logger.info(`Waiting ${intervalMinutes} minute(s) before next ${source.sourceId} fetch cycle.`);
 		await sleep(intervalMs);
 	}
@@ -227,26 +270,58 @@ async function runSource(
 	const errors: PublisherError[] = [];
 
 	for (const { publisherId, context } of publishers) {
+		const attribution = { domain: context.domain, sourceId: source.sourceId, publisher: publisherId };
 		try {
-			progress.emit({
-				type: "publisher-start",
-				domain: context.domain,
-				sourceId: source.sourceId,
-			});
+			progress.emit({ type: "publisher-fetch-start", ...attribution, startedAt: new Date() });
 			await source.runOnce(context, publisherId);
-			progress.emit({ type: "publisher-complete", domain: context.domain, sourceId: source.sourceId });
+			progress.emit({ type: "publisher-fetch-complete", ...attribution, finishedAt: new Date() });
 		} catch (error) {
+			const message = formatError(error);
 			errors.push({ sourceId: source.sourceId, publisherId, error });
-			progress.emit({ type: "publisher-error", domain: context.domain, sourceId: source.sourceId });
-			logger.error(`Error processing '${publisherId}': ${error instanceof Error ? error.message : String(error)}`);
+			progress.emit({ type: "publisher-fetch-error", ...attribution, finishedAt: new Date(), message });
+			logger.error(`Error processing '${publisherId}': ${message}`);
 		}
 	}
 
 	return errors;
 }
 
+function emitPublisherWait(
+	sourceId: SourceId,
+	publishers: PublisherTask[],
+	nextFetchAt: Date,
+	progress: ProgressReporter,
+): void {
+	for (const { publisherId, context } of publishers) {
+		progress.emit({
+			type: "publisher-wait",
+			domain: context.domain,
+			sourceId,
+			publisher: publisherId,
+			nextFetchAt,
+		});
+	}
+}
+
+function createConsoleLogReporter(debug: boolean): LogReporter {
+	return {
+		log(record): void {
+			if (record.level === "debug" && !debug) return;
+			console.log(formatLogRecord(record));
+		},
+	};
+}
+
+function isInteractiveTerminal(): boolean {
+	return process.stdout.isTTY === true && process.stdin.isTTY === true;
+}
+
 function sleep(ms: number): Promise<void> {
 	return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function formatError(error: unknown): string {
+	return error instanceof Error ? error.message : String(error);
 }
 
 function isProviderFactory(value: unknown): value is ProviderFactory {
@@ -257,9 +332,9 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
 	return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-function resolveEnvVars(obj: Record<string, unknown>): Record<string, unknown> {
+function resolveEnvVars(object: Record<string, unknown>): Record<string, unknown> {
 	return Object.fromEntries(
-		Object.entries(obj).map(([key, value]) => {
+		Object.entries(object).map(([key, value]) => {
 			if (typeof value === "string" && value.startsWith("env.")) return [key, process.env[value.slice(4)]];
 			if (isPlainObject(value)) return [key, resolveEnvVars(value)];
 			return [key, value];

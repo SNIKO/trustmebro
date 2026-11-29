@@ -54,6 +54,7 @@ type EnrichmentTask = {
 	processedFilePath: string;
 	domain: DomainEntry;
 	sourceId: AddRequest["source"];
+	publisher: string;
 };
 
 export function createContentEngine(config: ContentEngineConfig): ContentEngine {
@@ -92,7 +93,8 @@ export function createContentEngine(config: ContentEngineConfig): ContentEngine 
 			return;
 		}
 
-		const task = { ...claimedTask.task, domain };
+		const publisher = getTaskPublisher(claimedTask.task, domain);
+		const task = { ...claimedTask.task, domain, publisher };
 		emitContentProgress("content-index-start", task);
 		log.debug(`Starting enrichment pending=${await queue.countPending()} file=${task.rawFilePath}`);
 
@@ -128,20 +130,28 @@ export function createContentEngine(config: ContentEngineConfig): ContentEngine 
 			return;
 		}
 
+		const message = formatError(error);
 		await queue.fail(claimedTask, error);
-		emitContentProgress("content-index-error", task);
-		log.error(`Enrichment failed for ${task.rawFilePath}: ${error instanceof Error ? error.message : String(error)}`);
+		emitContentProgress("content-index-error", task, message);
+		log.error(`Enrichment failed for ${task.rawFilePath}: ${message}`);
 	}
 
 	function emitContentProgress(
 		type: "content-index-start" | "content-index-complete" | "content-index-error" | "content-index-retry",
 		task: EnrichmentTask,
+		message?: string,
 	): void {
-		progress.emit({
-			type,
+		const attribution = {
 			domain: task.domain.name,
 			sourceId: task.sourceId,
-		});
+			publisher: task.publisher,
+		};
+
+		if (type === "content-index-error") {
+			progress.emit({ type, ...attribution, message: message ?? "Enrichment failed." });
+			return;
+		}
+		progress.emit({ type, ...attribution });
 	}
 
 	return {
@@ -152,7 +162,6 @@ export function createContentEngine(config: ContentEngineConfig): ContentEngine 
 			const recovered = await queue.recoverActive();
 			if (recovered > 0) log.info(`Recovered ${recovered} active enrichment task(s) from previous run.`);
 
-			await emitContentStorageSnapshot(progress, config.domains);
 			const backlogCount = await enqueueUnprocessedDocuments(config.domains, queue.enqueue);
 			if (backlogCount > 0) log.info(`Queued ${backlogCount} unprocessed document(s) from previous runs.`);
 			log.debug(`Persistent enrichment queue pending=${await queue.countPending()} dir=${config.queueDir}`);
@@ -182,7 +191,13 @@ export function createContentEngine(config: ContentEngineConfig): ContentEngine 
 
 			if (written) {
 				if (created) {
-					progress.emit({ type: "content-raw-added", domain: domain.name, sourceId: request.source, count: 1 });
+					progress.emit({
+						type: "content-raw-added",
+						domain: domain.name,
+						sourceId: request.source,
+						publisher: request.publisher,
+						count: 1,
+					});
 				}
 				const removed = await unlinkIfExists(processedFilePath);
 				if (removed) {
@@ -190,6 +205,7 @@ export function createContentEngine(config: ContentEngineConfig): ContentEngine 
 						type: "content-processed-removed",
 						domain: domain.name,
 						sourceId: request.source,
+						publisher: request.publisher,
 						count: 1,
 					});
 				}
@@ -208,47 +224,6 @@ export function createContentEngine(config: ContentEngineConfig): ContentEngine 
 			return { success: true };
 		},
 	};
-}
-
-async function emitContentStorageSnapshot(
-	progress: NonNullable<ContentEngineConfig["progress"]>,
-	domains: DomainEntry[],
-): Promise<void> {
-	for (const domain of domains) {
-		const rawCounts = await countMarkdownBySource(path.join(domain.contentDir, "raw"));
-		const processedCounts = await countMarkdownBySource(path.join(domain.contentDir, "processed"));
-		const sourceIds = new Set([...rawCounts.keys(), ...processedCounts.keys()]);
-
-		for (const sourceId of sourceIds) {
-			progress.emit({
-				type: "content-storage-snapshot",
-				domain: domain.name,
-				sourceId,
-				total: rawCounts.get(sourceId) ?? 0,
-				enriched: processedCounts.get(sourceId) ?? 0,
-			});
-		}
-	}
-}
-
-async function countMarkdownBySource(rootDir: string): Promise<Map<AddRequest["source"], number>> {
-	const counts = new Map<AddRequest["source"], number>();
-
-	let relPaths: string[];
-	try {
-		const entries = await readdir(rootDir, { recursive: true });
-		relPaths = (entries as string[]).filter((entry) => entry.endsWith(".md"));
-	} catch {
-		return counts;
-	}
-
-	for (const relPath of relPaths) {
-		const [sourceId] = relPath.split(path.sep);
-		if (!sourceId) continue;
-		counts.set(sourceId as AddRequest["source"], (counts.get(sourceId as AddRequest["source"]) ?? 0) + 1);
-	}
-
-	return counts;
 }
 
 async function enqueueUnprocessedDocuments(
@@ -304,6 +279,18 @@ async function unlinkIfExists(filePath: string): Promise<boolean> {
 		if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
 		return false;
 	}
+}
+
+function getTaskPublisher(task: PendingEnrichmentTask, domain: DomainEntry): string {
+	const sourceDirectory = path.join(domain.contentDir, "raw", task.sourceId);
+	const relativePath = path.relative(sourceDirectory, task.rawFilePath);
+	const publisher = relativePath.split(path.sep)[0];
+	return publisher && publisher !== ".." ? publisher : "unknown";
+}
+
+function formatError(error: unknown): string {
+	console.log(error);
+	return error instanceof Error ? error.message : String(error);
 }
 
 function sleep(ms: number): Promise<void> {
