@@ -49,7 +49,7 @@ npx @nikosv/trustmebro index
 bunx @nikosv/trustmebro index
 ```
 
-> **Prerequisites:** [yt-dlp](https://github.com/yt-dlp/yt-dlp) is required for YouTube fetching. Reddit requires an OAuth app from [reddit.com/prefs/apps](https://www.reddit.com/prefs/apps). Telegram requires API credentials from [my.telegram.org](https://my.telegram.org).
+> **Prerequisites:** Install [yt-dlp](https://github.com/yt-dlp/yt-dlp) and make sure `yt-dlp --version` works in the terminal where you run TrustMeBro. If this check fails, `index` warns and skips configured YouTube channels. Reddit requires an OAuth app from [reddit.com/prefs/apps](https://www.reddit.com/prefs/apps). Telegram requires API credentials from [my.telegram.org](https://my.telegram.org).
 
 ### 2. Create a Workspace
 
