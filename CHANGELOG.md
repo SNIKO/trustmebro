@@ -1,5 +1,11 @@
 # @nikosv/trustmebro
 
+## 1.5.2
+
+### Patch Changes
+
+- c946343: Fix Telegram imports retaining memory between fetch cycles.
+
 ## 1.5.1
 
 ### Patch Changes
