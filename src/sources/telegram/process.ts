@@ -8,6 +8,8 @@ import type { TelegramState } from "./state.js";
 const log = createLogger("telegram");
 
 const URL_REGEX = /https?:\/\/[^\s<>"'\])]+/g;
+const MAX_REFERENCE_HTML_BYTES = 2_000_000;
+const MAX_REFERENCE_CONTENT_LENGTH = 50_000;
 
 export async function processMessage(
 	context: SourceContext,
@@ -97,25 +99,61 @@ async function enrichWithReferences(text: string): Promise<string> {
 }
 
 async function fetchUrlContent(url: string): Promise<{ name: string; content: string } | null> {
+	const controller = new AbortController();
+	const timer = setTimeout(() => controller.abort(), 10_000);
+
 	try {
-		const controller = new AbortController();
-		const timer = setTimeout(() => controller.abort(), 10_000);
 		const response = await fetch(url, {
 			signal: controller.signal,
 			headers: { "User-Agent": "Mozilla/5.0 (compatible; TrustMeBro/1.0)" },
 		});
-		clearTimeout(timer);
 		if (!response.ok) return null;
-		const html = await response.text();
+		if (Number(response.headers.get("content-length")) > MAX_REFERENCE_HTML_BYTES) return null;
+
+		const html = await readLimitedResponse(response, MAX_REFERENCE_HTML_BYTES);
+		if (html === null) return null;
 		const { document } = parseHTML(html);
 		const article = new Readability(document as unknown as ConstructorParameters<typeof Readability>[0]).parse();
 		const name = article?.title?.trim() || url;
 		const content = article?.textContent?.trim() ?? "";
 		if (!content) return null;
-		return { name, content: content.slice(0, 50_000) };
+		return { name, content: content.slice(0, MAX_REFERENCE_CONTENT_LENGTH) };
 	} catch {
 		return null;
+	} finally {
+		clearTimeout(timer);
 	}
+}
+
+async function readLimitedResponse(response: Response, maxBytes: number): Promise<string | null> {
+	if (!response.body) return null;
+
+	const reader = response.body.getReader();
+	const chunks: Uint8Array[] = [];
+	let totalBytes = 0;
+
+	try {
+		while (true) {
+			const { done, value } = await reader.read();
+			if (done) break;
+			totalBytes += value.byteLength;
+			if (totalBytes > maxBytes) {
+				await reader.cancel();
+				return null;
+			}
+			chunks.push(value);
+		}
+	} finally {
+		reader.releaseLock();
+	}
+
+	const bytes = new Uint8Array(totalBytes);
+	let offset = 0;
+	for (const chunk of chunks) {
+		bytes.set(chunk, offset);
+		offset += chunk.byteLength;
+	}
+	return new TextDecoder().decode(bytes);
 }
 
 function extractUrls(text: string): string[] {

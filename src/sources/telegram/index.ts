@@ -33,10 +33,10 @@ async function authenticateTelegram(workspacePath: string): Promise<boolean> {
 	const api = resolveApiCredentials();
 	if (!api) return false;
 
-	try {
-		const stringSession = new StringSession("");
-		const client = new TelegramClient(stringSession, api.apiId, api.apiHash, { connectionRetries: 5 });
+	const stringSession = new StringSession("");
+	const client = new TelegramClient(stringSession, api.apiId, api.apiHash, { connectionRetries: 5 });
 
+	try {
 		await client.start({
 			phoneNumber: async () => input.text("Enter your phone number (with country code): "),
 			password: async () => input.text("Enter your 2FA password (if any): "),
@@ -47,10 +47,11 @@ async function authenticateTelegram(workspacePath: string): Promise<boolean> {
 		});
 
 		await saveSession(workspacePath, stringSession.save());
-		await client.disconnect();
 		return true;
 	} catch {
 		return false;
+	} finally {
+		await client.destroy();
 	}
 }
 
@@ -94,6 +95,6 @@ async function runTelegramOnce(context: SourceContext, publisherId: string): Pro
 
 		log.info(`Completed @${publisherId} (${processedCount} items)`);
 	} finally {
-		await client.disconnect();
+		await client.destroy();
 	}
 }
