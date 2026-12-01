@@ -54,13 +54,16 @@ export async function createClient(creds: RunCredentials): Promise<TelegramClien
 		baseLogger: new Logger(LogLevel.NONE),
 	});
 
-	await client.connect();
-
-	client.onError = async (error) => {
-		if (error.message !== "TIMEOUT") throw error;
-	};
-
-	return client;
+	try {
+		await client.connect();
+		client.onError = async (error) => {
+			if (error.message !== "TIMEOUT") throw error;
+		};
+		return client;
+	} catch (error) {
+		await client.destroy();
+		throw error;
+	}
 }
 
 export async function fetchMessages(
