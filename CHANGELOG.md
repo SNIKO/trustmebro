@@ -1,5 +1,11 @@
 # @nikosv/trustmebro
 
+## 1.5.3
+
+### Patch Changes
+
+- 7db97df: Report the package version for `trustmebro --version` and `trustmebro -v` instead of a hardcoded version.
+
 ## 1.5.2
 
 ### Patch Changes
