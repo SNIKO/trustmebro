@@ -1,4 +1,5 @@
 import { buildApplication, buildRouteMap, run } from "@stricli/core";
+import { version } from "../package.json";
 import { authCommand } from "./commands/auth/command.js";
 import { skillsCommand } from "./commands/generate/skills/command.js";
 import { indexCommand } from "./commands/index/command.js";
@@ -27,7 +28,7 @@ const routes = buildRouteMap({
 export const app = buildApplication(routes, {
 	name: "TrustMeBro",
 	versionInfo: {
-		currentVersion: "0.5.0",
+		currentVersion: version,
 	},
 });
 
