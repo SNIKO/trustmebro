@@ -91,6 +91,8 @@ domains:
     sources:
       # YouTube channels
       youtube:
+        # Required environment variable: YOUTUBE_API_KEY (YouTube Data API v3).
+        # yt-dlp is still required for video details and transcripts.
         # List of channel handles (with @ prefix) or channel IDs
         publishers:
           - "@everythingmoney"

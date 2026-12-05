@@ -37,6 +37,7 @@
 	},
 	"scripts": {
 		"dev": "bun run src/app.ts",
+		"index:test": "cd test-workspace && bun run ../src/app.ts index",
 		"demo": "bun run src/demo-playground.ts",
 		"build": "tsup src/app.ts --format esm --clean",
 		"test": "bun test",

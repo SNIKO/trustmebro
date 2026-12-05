@@ -8,10 +8,6 @@ import type { FlatPlaylistEntry, YtDlpVideo } from "./types.js";
 
 const YT_DLP = "yt-dlp";
 
-type FlatPlaylist = {
-	entries?: FlatPlaylistEntry[];
-};
-
 export function hasYtDlp(): boolean {
 	try {
 		execFileSync(YT_DLP, ["--version"], { stdio: "ignore" });
@@ -19,27 +15,6 @@ export function hasYtDlp(): boolean {
 	} catch {
 		return false;
 	}
-}
-
-export async function listVideos(channelId: string): Promise<FlatPlaylistEntry[]> {
-	const url = resolveChannelUrl(channelId);
-
-	const result = await runCommand([
-		YT_DLP,
-		"--flat-playlist",
-		"--skip-download",
-		"--dump-single-json",
-		"--no-warnings",
-		url,
-	]);
-
-	if (result.code !== 0) {
-		throw new Error(`yt-dlp failed to list @${channelId}: ${result.stderr}`);
-	}
-
-	const data = JSON.parse(result.stdout) as FlatPlaylist;
-	const entries = data.entries ?? [];
-	return entries.filter((entry) => !!entry.id);
 }
 
 export type VideoDetailsResult =
@@ -209,17 +184,4 @@ export function buildVideoUrl(entry: FlatPlaylistEntry): string {
 	if (entry.url) return entry.url;
 	if (entry.id) return `https://www.youtube.com/watch?v=${entry.id}`;
 	return "";
-}
-
-function resolveChannelUrl(channelId: string): string {
-	if (channelId.startsWith("http://") || channelId.startsWith("https://")) {
-		return channelId;
-	}
-	if (channelId.startsWith("@")) {
-		return `https://www.youtube.com/${channelId}/videos`;
-	}
-	if (channelId.startsWith("UC")) {
-		return `https://www.youtube.com/channel/${channelId}/videos`;
-	}
-	return `https://www.youtube.com/@${channelId}/videos`;
 }
