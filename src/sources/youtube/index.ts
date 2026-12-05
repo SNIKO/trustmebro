@@ -1,8 +1,13 @@
+import path from "node:path";
+
 import { createLogger } from "../../utils/logger.js";
 import type { Source, SourceContext } from "../types.js";
-import { hasYtDlp, listVideos } from "./fetch.js";
+import { hasYtDlp } from "./fetch.js";
+import { readFetchedVideos } from "./fetched-videos.js";
+import { listVideos } from "./list-videos.js";
 import { processVideo } from "./process.js";
-import { YouTubeState } from "./state.js";
+import { YouTubeSkippedState } from "./state.js";
+import type { FlatPlaylistEntry } from "./types.js";
 
 const log = createLogger("youtube");
 
@@ -21,26 +26,35 @@ export function createYoutubeSource(): Source | null {
 }
 
 async function runYoutubeIndex(context: SourceContext, publisherId: string): Promise<void> {
-	const state = new YouTubeState(context.workspacePath);
+	const state = new YouTubeSkippedState(context.workspacePath);
 	await state.load();
-
-	log.info(`Fetching @${publisherId} videos`);
-
-	const videos = await listVideos(publisherId);
-	const newVideos = videos.filter(
-		(video) => video.id && !state.contains(publisherId, video.id) && !state.isSkipped(publisherId, video.id),
-	);
+	const newVideos = await findNewVideos(context, publisherId, state);
 	const counts = await processNewVideos(context, publisherId, state, newVideos);
-
 	log.info(
 		`Completed @${publisherId} (${counts.processed} items${counts.errors > 0 ? `, ${counts.errors} errors` : ""})`,
 	);
 }
 
+async function findNewVideos(
+	context: SourceContext,
+	publisherId: string,
+	state: YouTubeSkippedState,
+): Promise<FlatPlaylistEntry[]> {
+	const contentDir = path.resolve(context.workspacePath, context.domainConfig.contentDir);
+	const { startDate, videoIds } = await readFetchedVideos(contentDir, publisherId, context.domainConfig.startDate);
+	log.info(`Fetching @${publisherId} videos since ${startDate.toISOString()}`);
+	const videos = await listVideos(publisherId, startDate);
+	const newVideos = videos.filter(
+		(video) => video.id && !videoIds.has(video.id) && !state.isSkipped(publisherId, video.id),
+	);
+	log.info(`Found ${videos.length} videos since checkpoint for @${publisherId} (${newVideos.length} new)`);
+	return newVideos;
+}
+
 async function processNewVideos(
 	context: SourceContext,
 	publisherId: string,
-	state: YouTubeState,
+	state: YouTubeSkippedState,
 	newVideos: Awaited<ReturnType<typeof listVideos>>,
 ): Promise<{ processed: number; errors: number }> {
 	let processed = 0;
@@ -51,10 +65,8 @@ async function processNewVideos(
 
 		const result = await processVideo({ context, publisherId, entry, state });
 		if (result.status === "indexed") processed++;
-		if (result.status === "error")
+		if (result.status === "error") {
 			errors += logVideoError(publisherId, entry.title ?? entry.id, result.reason ?? "unknown error");
-		if (result.status === "skipped" && result.reason === "before-start-date") {
-			log.info(`Reached start date (${processed} processed) for @${publisherId}`);
 			break;
 		}
 	}

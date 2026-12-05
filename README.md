@@ -131,7 +131,19 @@ See [config.template.yaml](config.template.yaml) for a fully documented example 
 
 ### 5. Authenticate Sources
 
-YouTube does not need authentication. Reddit and Telegram require one-time setup.
+YouTube requires an API key for video discovery. Reddit and Telegram require one-time setup.
+
+#### YouTube
+
+Enable **YouTube Data API v3** in a [Google Cloud project](https://console.cloud.google.com/apis/library/youtube.googleapis.com) and create an API key. Set it in the environment where you run TrustMeBro:
+
+```sh
+export YOUTUBE_API_KEY="your-api-key"
+```
+
+For PowerShell, use `$env:YOUTUBE_API_KEY = "your-api-key"` for the current terminal, or `[Environment]::SetEnvironmentVariable("YOUTUBE_API_KEY", "your-api-key", "User")` to persist it for future terminals.
+
+Video discovery uses date-filtered YouTube search, following every result page. Each channel resumes from the latest publication timestamp in its existing raw Markdown, or the configured `startDate` when no content exists. Saved Markdown IDs prevent duplicate fetching at the checkpoint boundary. YouTube no longer reads or writes `index-youtube.yaml`; existing copies are ignored and can be removed. Members-only skips remain in `skipped-youtube.yaml`. Videos are fetched and saved one at a time, oldest first, without a retry queue. Processing stops on a video error so the next run can retry it before advancing to newer videos. After an interruption, the next run determines the start date from the saved Markdown again. yt-dlp is still required for video details and transcripts. API failures are reported rather than falling back to a partial listing.
 
 #### Reddit
 

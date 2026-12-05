@@ -1,13 +1,13 @@
 import type { SourceContext } from "../types.js";
 import { buildVideoUrl, fetchTranscript, fetchVideoDetails } from "./fetch.js";
-import type { YouTubeState } from "./state.js";
+import type { YouTubeSkippedState } from "./state.js";
 import type { FlatPlaylistEntry, VideoRunResult, YtDlpVideo } from "./types.js";
 
 export async function processVideo(args: {
 	context: SourceContext;
 	publisherId: string;
 	entry: FlatPlaylistEntry;
-	state: YouTubeState;
+	state: YouTubeSkippedState;
 }): Promise<VideoRunResult> {
 	const { context, publisherId, entry, state } = args;
 	const videoId = entry.id;
@@ -83,7 +83,6 @@ export async function processVideo(args: {
 			};
 		}
 
-		await state.markIndexed(publisherId, videoId);
 		return {
 			videoId,
 			status: "indexed",

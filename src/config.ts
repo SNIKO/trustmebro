@@ -143,6 +143,7 @@ function normalizeDomain(domain: DomainConfig): DomainConfig {
 }
 
 function normalizePublisherId(source: SourceId, id: string): string {
+	if (source === "youtube" && (id.startsWith("UC") || id.startsWith("http"))) return id;
 	const prefixes: Record<SourceId, string[]> = {
 		youtube: ["@"],
 		telegram: ["@"],
